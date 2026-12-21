@@ -5,17 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Кредитный калькулятор</title>
 
-  <!-- Настройки для Android и iOS: открытие в отдельном окне без рамок браузера -->
+  <link rel="manifest" href="./manifest.json">
+
   <meta name="theme-color" content="#0f172a">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Кредит">
 
-  <!-- Сюда скрипт автоматически подставит готовые PNG-иконки и Web App Manifest -->
-  <link id="manifestLink" rel="manifest" href="./manifest.webmanifest">
-  <link id="faviconPng" rel="icon" type="image/png" sizes="192x192">
-  <link id="appleIconPng" rel="apple-touch-icon" sizes="180x180">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
 
   <style>
     :root {
@@ -371,6 +370,10 @@
         <input type="number" id="graceMonths" value="0" min="0" max="60" step="1">
       </div>
       <div class="field">
+        <label>Ставка в льготный период (% годовых)</label>
+        <input type="number" id="graceRate" value="0" min="0" step="0.1">
+      </div>
+      <div class="field">
         <label>Режим льготного периода</label>
         <div class="toggle-row" id="graceModeToggle">
           <button class="toggle-btn active" data-mode="interest">Только %</button>
@@ -446,94 +449,10 @@
   </div>
 
   <script>
-    // 1. Встроенный генератор PNG-иконок (чтобы работал даже один index.html на GitHub Pages)
-    function renderPngIcon(size, maskable = false) {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const s = size / 512;
-
-      ctx.save();
-      ctx.scale(s, s);
-
-      ctx.fillStyle = '#0f172a';
-      if (maskable) {
-        ctx.fillRect(0, 0, 512, 512);
-      } else {
-        ctx.beginPath();
-        ctx.roundRect(0, 0, 512, 512, 112);
-        ctx.fill();
-      }
-
-      const inset = maskable ? 44 : 0;
-      const scaleInner = (512 - inset * 2) / 512;
-      ctx.translate(inset, inset);
-      ctx.scale(scaleInner, scaleInner);
-
-      ctx.fillStyle = '#1e293b';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 14;
-      ctx.beginPath();
-      ctx.roundRect(96, 76, 320, 360, 48);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#0284c7';
-      ctx.beginPath();
-      ctx.roundRect(136, 116, 240, 84, 20);
-      ctx.fill();
-
-      const dots = [
-        { x: 180, y: 272, color: '#e2e8f0' },
-        { x: 256, y: 272, color: '#e2e8f0' },
-        { x: 332, y: 272, color: '#38bdf8' },
-        { x: 180, y: 356, color: '#e2e8f0' },
-        { x: 256, y: 356, color: '#e2e8f0' },
-        { x: 332, y: 356, color: '#10b981' }
-      ];
-
-      dots.forEach(d => {
-        ctx.fillStyle = d.color;
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, 26, 0, Math.PI * 2);
-        ctx.fill();
-      });
-
-      ctx.restore();
-      return canvas.toDataURL('image/png');
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
     }
 
-    const png180 = renderPngIcon(180, false);
-    const png192 = renderPngIcon(192, false);
-    const png512 = renderPngIcon(512, false);
-    const png512Maskable = renderPngIcon(512, true);
-
-    document.getElementById('appleIconPng').href = png180;
-    document.getElementById('faviconPng').href = png192;
-
-    // 2. Динамический Web App Manifest с реальными PNG
-    const manifestObj = {
-      name: 'Кредитный калькулятор',
-      short_name: 'Кредит',
-      description: 'Кредитный калькулятор с расчётом аннуитетных и дифференцированных платежей',
-      start_url: location.href,
-      scope: location.href.replace(/[^/]*$/, ''),
-      display: 'standalone',
-      orientation: 'portrait',
-      background_color: '#0f172a',
-      theme_color: '#0f172a',
-      icons: [
-        { src: png192, sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: png512, sizes: '512x512', type: 'image/png', purpose: 'any' },
-        { src: png512Maskable, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-      ]
-    };
-
-    const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
-    document.getElementById('manifestLink').href = URL.createObjectURL(manifestBlob);
-
-    // 3. Обработчик кнопки «Установить» для Chrome / Android
     let deferredPrompt = null;
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
@@ -549,7 +468,6 @@
       document.getElementById('installBanner').classList.remove('show');
     });
 
-    // 4. Логика калькулятора
     let state = {
       currency: 'BYN',
       payType: 'annuity',
@@ -566,8 +484,9 @@
       }).format(num) + ' ' + state.currency;
     }
 
-    function simulate(P, annualRate, totalMonths, graceMonths, graceMode, payType, extraPay, extraGoal) {
+    function simulate(P, annualRate, totalMonths, graceMonths, graceRate, graceMode, payType, extraPay, extraGoal) {
       const r = (annualRate / 100) / 12;
+      const rGrace = (graceRate / 100) / 12;
       let balance = P;
       let totalInterest = 0;
       let totalPaid = 0;
@@ -585,7 +504,7 @@
       const regMonthsInit = Math.max(1, totalMonths - gMonths);
 
       for (let m = 1; m <= gMonths; m++) {
-        const interest = balance * r;
+        const interest = balance * rGrace;
         let paid = 0;
         let principal = 0;
         let extra = 0;
@@ -666,10 +585,11 @@
       const rate = Math.max(0, parseFloat(el('rate').value) || 0);
       const months = Math.max(1, parseInt(el('months').value, 10) || 1);
       const graceMonths = Math.max(0, parseInt(el('graceMonths').value, 10) || 0);
+      const graceRate = Math.max(0, parseFloat(el('graceRate').value) || 0);
       const extraPay = Math.max(0, parseFloat(el('extraPay').value) || 0);
 
-      const baseRes = simulate(P, rate, months, graceMonths, state.graceMode, state.payType, 0, state.extraGoal);
-      const res = simulate(P, rate, months, graceMonths, state.graceMode, state.payType, extraPay, state.extraGoal);
+      const baseRes = simulate(P, rate, months, graceMonths, graceRate, state.graceMode, state.payType, 0, state.extraGoal);
+      const res = simulate(P, rate, months, graceMonths, graceRate, state.graceMode, state.payType, extraPay, state.extraGoal);
 
       el('resPayment').textContent = fmt(res.firstRegularPayment);
       el('resInterest').textContent = fmt(res.totalInterest);
@@ -744,7 +664,7 @@
       });
     });
 
-    ['amount', 'rate', 'months', 'graceMonths', 'extraPay'].forEach(id => {
+    ['amount', 'rate', 'months', 'graceMonths', 'graceRate', 'extraPay'].forEach(id => {
       el(id).addEventListener('input', update);
     });
 
