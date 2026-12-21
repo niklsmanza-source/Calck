@@ -152,6 +152,11 @@
       border-color: var(--accent);
     }
 
+    .field input:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     .section-title {
       font-size: 0.9rem;
       text-transform: uppercase;
@@ -381,6 +386,25 @@
         </div>
       </div>
       <div class="field">
+        <label>Погашение основного долга в льготный период</label>
+        <div class="toggle-row" id="gracePrincipalModeToggle">
+          <button class="toggle-btn active" data-gmode="schedule">По графику</button>
+          <button class="toggle-btn" data-gmode="fixed">Фикс. сумма</button>
+          <button class="toggle-btn" data-gmode="none">Не гасить</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Платёж в счёт долга в льготный период (в мес.)</label>
+        <input type="number" id="gracePrincipalAmount" value="0" min="0" step="50" disabled>
+      </div>
+      <div class="field">
+        <label>Доп. взнос в льготный период</label>
+        <div class="toggle-row" id="graceExtraToggle">
+          <button class="toggle-btn active" data-gextra="off">Нет</button>
+          <button class="toggle-btn" data-gextra="on">Учитывать +</button>
+        </div>
+      </div>
+      <div class="field">
         <label>Платёж больше положенного (+ в месяц)</label>
         <input type="number" id="extraPay" value="0" min="0" step="10">
       </div>
@@ -450,7 +474,7 @@
 
   <script>
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+      window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=3').catch(() => {}));
     }
 
     let deferredPrompt = null;
@@ -472,6 +496,8 @@
       currency: 'BYN',
       payType: 'annuity',
       graceMode: 'interest',
+      gracePrincipalMode: 'schedule',
+      graceExtra: 'off',
       extraGoal: 'term'
     };
 
@@ -484,7 +510,7 @@
       }).format(num) + ' ' + state.currency;
     }
 
-    function simulate(P, annualRate, totalMonths, graceMonths, graceRate, graceMode, payType, extraPay, extraGoal) {
+    function simulate(P, annualRate, totalMonths, graceMonths, graceRate, graceMode, gracePrincipalMode, gracePrincipalAmount, graceExtra, payType, extraPay, extraGoal) {
       const r = (annualRate / 100) / 12;
       const rGrace = (graceRate / 100) / 12;
       let balance = P;
@@ -493,36 +519,65 @@
       let rows = [];
       let firstRegularPayment = 0;
 
-      const calcAnnuity = (bal, n) => {
+      const calcAnnuity = (bal, n, rateMonthly) => {
         if (n <= 0 || bal <= 0) return 0;
-        if (r === 0) return bal / n;
-        const factor = Math.pow(1 + r, n);
-        return bal * (r * factor) / (factor - 1);
+        if (rateMonthly === 0) return bal / n;
+        const factor = Math.pow(1 + rateMonthly, n);
+        return bal * (rateMonthly * factor) / (factor - 1);
       };
 
-      const gMonths = Math.min(graceMonths, totalMonths - 1);
+      const gMonths = Math.min(graceMonths, Math.max(0, totalMonths - 1));
       const regMonthsInit = Math.max(1, totalMonths - gMonths);
 
+      let graceDiffPrincipal = P / totalMonths;
       for (let m = 1; m <= gMonths; m++) {
         const interest = balance * rGrace;
-        let paid = 0;
         let principal = 0;
+        let paid = 0;
         let extra = 0;
 
-        if (graceMode === 'interest') {
-          paid = interest;
-          totalInterest += interest;
-          totalPaid += paid;
-        } else {
-          balance += interest;
-          totalInterest += interest;
+        if (gracePrincipalMode === 'fixed') {
+          principal = Math.min(gracePrincipalAmount, balance);
+        } else if (gracePrincipalMode === 'schedule') {
+          if (payType === 'annuity') {
+            const ann = calcAnnuity(balance, totalMonths - m + 1, rGrace);
+            principal = Math.max(0, Math.min(ann - interest, balance));
+          } else {
+            if (m === 1) graceDiffPrincipal = balance / (totalMonths - m + 1);
+            principal = Math.min(graceDiffPrincipal, balance);
+          }
         }
 
-        rows.push({ m, isGrace: true, payment: paid, principal, interest, extra, balance });
+        if (graceMode === 'interest') {
+          paid = interest + principal;
+          totalInterest += interest;
+          balance -= principal;
+        } else {
+          balance = balance + interest - principal;
+          totalInterest += interest;
+          paid = principal;
+        }
+
+        if (graceExtra === 'on' && extraPay > 0 && balance > 0) {
+          extra = Math.min(extraPay, balance);
+          balance -= extra;
+          paid += extra;
+        }
+
+        totalPaid += paid;
+        rows.push({
+          m,
+          isGrace: true,
+          payment: paid,
+          principal,
+          interest,
+          extra,
+          balance: Math.max(0, balance)
+        });
       }
 
       let remainingMonths = regMonthsInit;
-      let fixedAnnuity = calcAnnuity(balance, remainingMonths);
+      let fixedAnnuity = calcAnnuity(balance, remainingMonths, r);
       let fixedDiffPrincipal = balance / remainingMonths;
 
       for (let i = 1; i <= regMonthsInit * 2 && balance > 0.01; i++) {
@@ -533,7 +588,7 @@
 
         if (payType === 'annuity') {
           if (extraGoal === 'payment' && i > 1) {
-            fixedAnnuity = calcAnnuity(balance, remainingMonths);
+            fixedAnnuity = calcAnnuity(balance, remainingMonths, r);
           }
           basePayment = fixedAnnuity;
           basePrincipal = basePayment - interest;
@@ -577,19 +632,40 @@
         });
       }
 
-      return { rows, totalInterest, totalPaid, actualMonths: rows.length, firstRegularPayment };
+      return {
+        rows,
+        totalInterest,
+        totalPaid,
+        actualMonths: rows.length,
+        firstRegularPayment: rows.length > 0 && gMonths === totalMonths
+          ? rows[0].payment
+          : firstRegularPayment
+      };
+    }
+
+    function syncGraceInputState() {
+      el('gracePrincipalAmount').disabled = state.gracePrincipalMode !== 'fixed';
     }
 
     function update() {
+      syncGraceInputState();
+
       const P = Math.max(0, parseFloat(el('amount').value) || 0);
       const rate = Math.max(0, parseFloat(el('rate').value) || 0);
       const months = Math.max(1, parseInt(el('months').value, 10) || 1);
       const graceMonths = Math.max(0, parseInt(el('graceMonths').value, 10) || 0);
       const graceRate = Math.max(0, parseFloat(el('graceRate').value) || 0);
+      const gracePrincipalAmount = Math.max(0, parseFloat(el('gracePrincipalAmount').value) || 0);
       const extraPay = Math.max(0, parseFloat(el('extraPay').value) || 0);
 
-      const baseRes = simulate(P, rate, months, graceMonths, graceRate, state.graceMode, state.payType, 0, state.extraGoal);
-      const res = simulate(P, rate, months, graceMonths, graceRate, state.graceMode, state.payType, extraPay, state.extraGoal);
+      const baseRes = simulate(
+        P, rate, months, graceMonths, graceRate, state.graceMode,
+        state.gracePrincipalMode, gracePrincipalAmount, 'off', state.payType, 0, state.extraGoal
+      );
+      const res = simulate(
+        P, rate, months, graceMonths, graceRate, state.graceMode,
+        state.gracePrincipalMode, gracePrincipalAmount, state.graceExtra, state.payType, extraPay, state.extraGoal
+      );
 
       el('resPayment').textContent = fmt(res.firstRegularPayment);
       el('resInterest').textContent = fmt(res.totalInterest);
@@ -605,7 +681,7 @@
       el('legendInterest').textContent = `Проценты: ${iPct.toFixed(1)}%`;
 
       const banner = el('savingsBanner');
-      if (extraPay > 0) {
+      if (extraPay > 0 && state.graceExtra === 'on') {
         const savedMoney = Math.max(0, baseRes.totalInterest - res.totalInterest);
         const savedMonths = Math.max(0, baseRes.actualMonths - res.actualMonths);
         banner.style.display = 'block';
@@ -655,6 +731,24 @@
       });
     });
 
+    document.querySelectorAll('#gracePrincipalModeToggle .toggle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#gracePrincipalModeToggle .toggle-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.gracePrincipalMode = btn.dataset.gmode;
+        update();
+      });
+    });
+
+    document.querySelectorAll('#graceExtraToggle .toggle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#graceExtraToggle .toggle-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.graceExtra = btn.dataset.gextra;
+        update();
+      });
+    });
+
     document.querySelectorAll('#extraGoalToggle .toggle-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('#extraGoalToggle .toggle-btn').forEach(b => b.classList.remove('active'));
@@ -664,7 +758,7 @@
       });
     });
 
-    ['amount', 'rate', 'months', 'graceMonths', 'graceRate', 'extraPay'].forEach(id => {
+    ['amount', 'rate', 'months', 'graceMonths', 'graceRate', 'gracePrincipalAmount', 'extraPay'].forEach(id => {
       el(id).addEventListener('input', update);
     });
 

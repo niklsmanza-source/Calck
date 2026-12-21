@@ -1,4 +1,4 @@
-const CACHE = 'credit-calc-v1';
+const CACHE = 'credit-calc-v3';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)));
